@@ -1,0 +1,327 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 4ecb864..f519968 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,6 +1,19 @@
+ # Changelog
+ 
+-## Unreleased
++## 0.0.7
++
++Update XePlus to 0.0.7 (based on WhateverXe 0.9.0). Pair with XePlus-Graphics 0.0.6 (0.0.2+ compatible).
++
++> **Hardware test warning:** This release has only been tested on an **HP 240 G8** with an **Intel Core i3-1115G4** and **Intel UHD Graphics G4 (`8086:9A78`)**. The Tiger Lake-H GT1 change below is from the Big Sur `16.0.32` donor and the #15 panic; it has not been confirmed to reach the desktop.
++
++### Fixed
++
++- `#15` PAVP panic on Tiger Lake-H GT1 (`9A68`, MSI GF63 11UC, Big Sur 11.7.11). After framebuffer registration, `startGraphicsEngine` calls `IntelAccelerator::PAVPCommandCallback` while the PAVP session pointer is NULL. AppleIntelTGLGraphics 16.0.32 then reads `session+0xb8` (`CR2=0xb8`, `PAVPCommandCallback+0x177`) and panics. With `-wex-skip-pavp`, the route arms only when that exact `mov rax, [r15+disp]; mov rax, [rax+0xb8]` pair is still in the donor. A NULL session returns `kIOReturnNoDevice` (`0xe00002c0`), which is what the donor returns when PAVP is off and which `startGraphicsEngine` ignores. A real session is passed through unchanged, so the HP 240 G8 path is not affected. Receipts: `TGLPAVPSessionGuard` (byte offset, `0` if the donor sequence is absent or the boot-arg is off), `TGLPAVPSessionRouted`, and `TGLPAVPSessionMissing` once the guard fires.
++
++### Known issues
++
++- Reaching a working desktop on the reported `9A68` machine is still unconfirmed. The next thing after this guard is the `startGraphicsEngine` call that uses accelerator `+0x1258`.
++- Two shutdown stalls were logged on the test machine on 2026-12-23. The cause is unknown.
+ 
+ ## 0.0.6
+ 
+diff --git a/README.md b/README.md
+index 5483192..73b9727 100644
+--- a/README.md
++++ b/README.md
+@@ -4,11 +4,11 @@
+ 
+ [![Donate with Airtm](https://img.shields.io/badge/Donate-Airtm-0A66FF?style=for-the-badge)](https://airtm.me/tsuchinaka)
+ 
+-A fork of [WhateverXe](https://github.com/b00t0x/WhateverXe) (`0.9.0` base, released as **XePlus `0.0.6`**) paired with [XePlus-Graphics](https://github.com/tsuchinaka/XePlus-Graphics) (`0.0.6`), focused on Tiger Lake-U UHD Graphics G4 (`8086:9A78`), power management, stability fixes, and Metal 14 / Vulkan compatibility.
++A fork of [WhateverXe](https://github.com/b00t0x/WhateverXe) (`0.9.0` base, released as **XePlus `0.0.7`**) paired with [XePlus-Graphics](https://github.com/tsuchinaka/XePlus-Graphics) (`0.0.6`), focused on Tiger Lake-U UHD Graphics G4 (`8086:9A78`), power management, stability fixes, and Metal 14 / Vulkan compatibility.
+ 
+ > **AI assistance:** AI wrote a lot of this. The diff was reviewed and the result was checked on real hardware before it was committed. If that ruins your day, the door is right there.
+ 
+-> **Test status:** Everything added in this fork has been verified on an **HP 240 G8** (Core i3-1115G4, UHD G4 `8086:9A78` rev `0x01` B0, 16 GB DDR4, macOS 15.8.3 Sequoia and macOS 26.7.3 Tahoe). Broad support for other Tiger Lake, Alder Lake, and Raptor Lake GPUs/CPUs inherits upstream [b00t0x/WhateverXe](https://github.com/b00t0x/WhateverXe) and adds guarded opt-in hooks, but is **untested** outside the HP 240 G8. The OpenCore kext builds as `XePlus.kext` (`com.tsuchinaka.XePlus`, `0.0.6`), while keeping the `org.b00t0x.AppleIntelTGLCompat` provider ABI (`0.5.0`) so signed Graphics payloads continue working cleanly in AuxKC.
++> **Test status:** Everything added in this fork has been verified on an **HP 240 G8** (Core i3-1115G4, UHD G4 `8086:9A78` rev `0x01` B0, 16 GB DDR4, macOS 15.8.3 Sequoia and macOS 26.7.3 Tahoe). Broad support for other Tiger Lake, Alder Lake, and Raptor Lake GPUs/CPUs inherits upstream [b00t0x/WhateverXe](https://github.com/b00t0x/WhateverXe) and adds guarded opt-in hooks, but is **untested** outside the HP 240 G8. The OpenCore kext builds as `XePlus.kext` (`com.tsuchinaka.XePlus`, `0.0.7`), while keeping the `org.b00t0x.AppleIntelTGLCompat` provider ABI (`0.5.0`) so signed Graphics payloads continue working cleanly in AuxKC. The `#15` PAVP null-session guard is byte-verified against the Big Sur donor and is not yet confirmed on hardware.
+ 
+ [CHANGELOG](CHANGELOG.md)
+ 
+@@ -43,7 +43,7 @@ Live on the HP 240 G8 (TGL-U B0, Tahoe 26.7.3) with XeGuC modo3 and the XePlus-G
+ | **GuC hardening** | Native SafeForceWake capture + CSB forcewake null-guard fallback; B0 workarounds unlocked under GuC; `GraphicsSchedulerSelect=3` publication under `-xeguc-modo3` | `G15Sched4`, `TGLG4B0WorkaroundsReady` |
+ | **Panel** | Post-S3 eDP backlight PWM period/ctl auto-restore in the register-write hook; Tiger Lake eDP training rates from the panel DPCD link-rate table, with qualified rates/capabilities preserved across AUX failures and refreshes (`WhateverXe 0.9.0`) | — |
+ | **Hang diagnostics & recovery** | Bounded per-stamp timeout witness (`TGLTimeoutWatchStatus`/`TGLTimeoutWatchReady`), base channel-list fallback after repeated NULL TGL event timeouts (`TGLTimeoutFallbackReady`/`TGLTimeoutFallbackStatus`), and first-capture preservation across repeated hang signatures (`TGLHangStormStatus`) | — |
+-| **Tests** | **258 CPU tests pass** (`python3 tools/test.py`) | — |
++| **Tests** | **260 CPU tests pass** (`python3 tools/test.py`) | — |
+ 
+ ## What's different from upstream
+ 
+@@ -71,6 +71,7 @@ All changes are guarded so non-G4 / non-B0 setups keep upstream behavior unless
+ | **No-CCS compute (`#200`/`#163`)** | Parallel CCS disabled by default on qualified Tiger Lake-LP G4 B0 under `-disablegfxfirmware` (byte-verified `EnableMultiContext` clear): Metal compute runs on RCS, avoiding the dual-context SVSM hang and shared `GDRST=0x2` render-domain wipe. | Opt-out `-wex-ccs`; opt-in `-wex-noccs` on other GPUs |
+ | **Event progress cap (`#200`/`#163`)** | `IGScheduler5::checkForProgress` (`TGLProgressWatchReady`) capped at 200 ms from `IGAccelEventMachine::eventTimeout`; latched Gen12 `RESET_CTL` bits cleared after `GDRST`; shared render-domain RCS registers guarded across CCS resets. | Default |
+ | **VA admission** | Opt-in `-wex-vp9` publishes `IOGVAXDecode=2`, `IOGVAVP9Decode=2`, and `IOGVAVP9DecodeCapabilities` (profiles 0 and 2); Orion and `V9` in `XeDataPolicy`. Pair with XePlus-Graphics `0.0.2` for hardware VP9 decode on Tahoe. | `-wex-vp9` |
++| **PAVP null session (`#15`)** | `startGraphicsEngine` → `PAVPCommandCallback` no longer panics when the PAVP session pointer is NULL (`CR2=0xb8` on `9A68` / Big Sur). With `-wex-skip-pavp`, the guard arms only for the donor's `mov rax,[r15+disp]; mov rax,[rax+0xb8]` pair and returns `kIOReturnNoDevice`. A live session is unchanged. | `-wex-skip-pavp`; `TGLPAVPSessionGuard` / `TGLPAVPSessionRouted` |
+ | **HDMI/DP audio & GMBUS** | `hwDoGMBusRequest` NAK busy-spin cut (75–331 ms retries) on Sequoia (`-wex-hdmi-edid-fallback` = 1080p60 CEA fallback EDID for broken DDC shifters); balanced `AppleIntelPowerWell` PG3 reference held; BIOS `AUD_FREQ_CNTRL` repair (`0x9010 -> 0x8010`); HDA `CGCTL` + `0x65F10` wake pulse only when PG3 powered (bit 15 cleared after reset, S0ix-safe); codec discovery strictly Intel `0x8086xxxx` alongside `ALC236`; `TRANS_DDI_FUNC_CTL` Combo/Type-C pin map; ELD v2 + HDMI CEA-861 / DP SDP infoframes. | Opt-out `-wex-no-hdmi-audio`; receipt `TGLHDMIAudioReady` |
+ 
+ ## Install
+@@ -84,6 +85,7 @@ All changes are guarded so non-G4 / non-B0 setups keep upstream behavior unless
+    | `-allow3d -disablegfxfirmware -wex-pmg4` | **Auto-enabled on TGL-U/H:** 3D acceleration, host scheduling, power profile + `TGLFenceKick` |
+    | `-wex-tgl-edp-keep` | Internal eDP panel goes black at boot → keep the firmware link |
+    | `-wex-read-gputicks` | Turns off the automatic `GPU_TICKS` (`0x2910`) skip on Tiger Lake-H GT1 (`9A60`/`9A68`/`9A70`), where that read freezes the boot (`WhateverXeSkipGPUTicks=Yes` when skipping; `-wex-skip-gputicks` forces it on other devices) |
++   | `-wex-skip-pavp` | Skip the empty PAVP session that panics `9A68` at `CR2=0xb8`. Leave this off unless that panic is the one you hit |
+    | `-wex-trace-accel-mmio` | Freeze while the accelerator starts → prints each framebuffer register before it is first touched; photograph the last lines |
+    | `-wex-vp9` | Hardware VP9 decode with XePlus-Graphics `0.0.2` on Tahoe → publish `IOGVAXDecode=2` and VP9 decode capabilities |
+    | `wexpl1=<8..28>` | Sustained package power cap in watts, kept across sleep and power profiles. On the HP 240 G8, caps below 15 W hold; higher values do not raise power |
+diff --git a/WhateverXe/kern_tgl_pavp.hpp b/WhateverXe/kern_tgl_pavp.hpp
+new file mode 100644
+index 0000000..6d63701
+--- /dev/null
++++ b/WhateverXe/kern_tgl_pavp.hpp
+@@ -0,0 +1,50 @@
++// Guard for IntelAccelerator::PAVPCommandCallback NULL+0xb8 (#15).
++//
++// AppleIntelTGLGraphics 16.0.32 startGraphicsEngine calls
++// PAVPCommandCallback(command 3) on the path where accelerator+0x1268 is
++// live but bit 3 of accelerator+0x1300 is clear, so the PAVP session object
++// is never stored at accelerator+session. The callback still does
++//   mov rax, [r15+session]
++//   mov rax, [rax+0xb8]
++// and panics with CR2=0xb8 when that session is NULL (MSI GF63 11UC, 9A68,
++// Big Sur 11.7.11). The same function returns kIOReturnNoDevice (0xe00002c0)
++// when PAVP is off, and startGraphicsEngine ignores the result.
++//
++// sessionOffset() accepts only that exact instruction pair, so a donor whose
++// compiler used a different register or displacement is left alone. A real
++// session pointer is passed through.
++#ifndef kern_tgl_pavp_hpp
++#define kern_tgl_pavp_hpp
++
++#include <stddef.h>
++#include <stdint.h>
++
++namespace TGLPAVP {
++
++constexpr uint32_t NoDevice = 0xe00002c0; // kIOReturnNoDevice
++constexpr size_t Scan = 0x180; // fault site is PAVPCommandCallback+0x170
++
++// Displacement of `mov rax, [r15+disp32]; mov rax, [rax+0xb8]`, or 0.
++inline uint32_t sessionOffset(const uint8_t *code, size_t size) {
++	if (!code) return 0;
++	const size_t n = size < Scan ? size : Scan;
++	if (n < 14) return 0;
++	uint32_t found = 0;
++	unsigned hits = 0;
++	for (size_t i = 0; i + 14 <= n; ++i) {
++		if (code[i] != 0x49 || code[i + 1] != 0x8B || code[i + 2] != 0x87) continue;
++		if (code[i + 7] != 0x48 || code[i + 8] != 0x8B || code[i + 9] != 0x80) continue;
++		if (code[i + 10] != 0xB8 || code[i + 11] || code[i + 12] || code[i + 13]) continue;
++		const uint32_t off = uint32_t(code[i + 3]) | (uint32_t(code[i + 4]) << 8) |
++			(uint32_t(code[i + 5]) << 16) | (uint32_t(code[i + 6]) << 24);
++		if (off < 0x1000 || off > 0x2000 || (off & 7)) continue;
++		found = off;
++		++hits;
++	}
++	return hits == 1 ? found : 0;
++}
++
++inline bool missing(const void *session) { return session == nullptr; }
++
++} // namespace TGLPAVP
++#endif
+diff --git a/WhateverXe/kern_xe.cpp b/WhateverXe/kern_xe.cpp
+index cd4df55..826262d 100644
+--- a/WhateverXe/kern_xe.cpp
++++ b/WhateverXe/kern_xe.cpp
+@@ -113,6 +113,7 @@ void endTGLBootMode(void *path) {
+ #include "kern_tgl_timeout_watch.hpp"
+ #include "kern_tgl_timeout_fallback.hpp"
+ #include "kern_tgl_mmio_trace.hpp"
++#include "kern_tgl_pavp.hpp"
+ #include "kern_tgl_rpcs.hpp"
+ #include "kern_tgl_vm.hpp"
+ #include "kern_tgl_ppgtt.hpp"
+@@ -13233,6 +13234,26 @@ bool XE::finishTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_addr
+ 			const bool observed = patcher.solveSymbol<mach_vm_address_t>(index,"__ZN16IntelAccelerator4stopEP9IOService",address,size)==address+0x263C8 &&
+ 				patcher.routeMultiple(index, observations, arrsize(observations), address, size);
+ 			IORegistryEntry::getRegistryRoot()->setProperty("TGLWEGAcceleratorObservationsRouted", observed);
++			// #15: PAVPCommandCallback faults at NULL+0xb8 when startGraphicsEngine
++			// calls it without a session (TGL-H GT1, Big Sur 16.0.32). -wex-skip-pavp
++			// arms the guard only when the donor still has that exact load pair.
++			{
++				const char *pavpSymbol="__ZN16IntelAccelerator19PAVPCommandCallbackE22PAVPSessionCommandID_tjPjb";
++				const auto pavp=patcher.solveSymbol<mach_vm_address_t>(index,pavpSymbol,address,size);
++				patcher.clearError();
++				uint32_t session=0;
++				if(pavp && pavp>=address && size>pavp-address)
++					session=TGLPAVP::sessionOffset(reinterpret_cast<const uint8_t *>(pavp),size-(pavp-address));
++				bool pavpRouted=false;
++				if(session && checkKernelArgument("-wex-skip-pavp")) {
++					KernelPatcher::RouteRequest route(pavpSymbol,wrapTGLPAVPCommand,orgTGLPAVPCommand);
++					pavpRouted=patcher.routeMultiple(index,&route,1,address,size);
++					patcher.clearError();
++				}
++				tglPavpSessionOffset=pavpRouted ? session : 0;
++				IORegistryEntry::getRegistryRoot()->setProperty("TGLPAVPSessionGuard",tglPavpSessionOffset);
++				IORegistryEntry::getRegistryRoot()->setProperty("TGLPAVPSessionRouted",pavpRouted);
++			}
+ 			bool adlnObserved=true;
+ 			if (adlnDetected) {
+ 				const uint8_t callbackEntry[] {0x55,0x48,0x89,0xE5,0x48,0x8B,0xBF,0x48,0x12,0,0};
+@@ -16954,6 +16975,22 @@ bool XE::wrapAlderLakeNNativeIRQ(IOService *that) {
+ 	return result;
+ }
+ 
++uint32_t XE::wrapTGLPAVPCommand(IOService *that, uint32_t command, uint32_t arg, void *data, bool flag) {
++	const uint32_t off=callbackXE->tglPavpSessionOffset;
++	auto meta=that ? that->getMetaClass() : nullptr;
++	if(off && that && meta && meta->getClassSize()>=off+sizeof(void *) &&
++	   !*reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(that)+off)) {
++		static bool noted;
++		if(!noted) {
++			noted=true;
++			SYSLOG("igfx","TGL PAVP session missing at +0x%x; returning NoDevice (#15)",off);
++			if(auto root=IORegistryEntry::getRegistryRoot()) root->setProperty("TGLPAVPSessionMissing",true);
++		}
++		return TGLPAVP::NoDevice;
++	}
++	return FunctionCast(wrapTGLPAVPCommand,callbackXE->orgTGLPAVPCommand)(that,command,arg,data,flag);
++}
++
+ bool XE::wrapTGLAcceleratorEngine(IOService *that) {
+  if (callbackXE->adlnDetected) {
+   auto a=reinterpret_cast<uint8_t *>(that);
+diff --git a/WhateverXe/kern_xe.hpp b/WhateverXe/kern_xe.hpp
+index 1254a3f..d8c3276 100644
+--- a/WhateverXe/kern_xe.hpp
++++ b/WhateverXe/kern_xe.hpp
+@@ -929,11 +929,14 @@ private:
+ 	bool tglTraceAccelMMIO {false}; // -wex-trace-accel-mmio: print each framebuffer register first touched during accelerator start.
+ 	mach_vm_address_t orgTGLAcceleratorProbe {}, orgTGLAcceleratorFailure {};
+ 	mach_vm_address_t orgTGLAcceleratorRegister {}, orgTGLAcceleratorStatusMemory {}, orgTGLAcceleratorEngine {};
++	mach_vm_address_t orgTGLPAVPCommand {};
++	uint32_t tglPavpSessionOffset {}; // 0 = donor PAVP sequence absent or not routed (#15).
+ 	static IOService *wrapTGLAcceleratorProbe(IOService *that, IOService *provider, SInt32 *score);
+ 	static void wrapTGLAcceleratorFailure(IOService *that, uint32_t reason);
+ 	static bool wrapTGLAcceleratorRegister(IOService *that);
+ 	static bool wrapTGLAcceleratorStatusMemory(IOService *that);
+ 	static bool wrapTGLAcceleratorEngine(IOService *that);
++	static uint32_t wrapTGLPAVPCommand(IOService *that, uint32_t command, uint32_t arg, void *data, bool flag);
+ 	mach_vm_address_t orgAlderLakeNNativeMemory {}, orgAlderLakeNNativeGPUInfo {}, orgAlderLakeNNativeIRQ {};
+ 	static bool wrapAlderLakeNNativeConfigure(IOService *that, IOPCIDevice *provider);
+ 	static bool wrapAlderLakeNNativeMemory(IOService *that);
+diff --git a/tests/fixtures/boot_argument_names.json b/tests/fixtures/boot_argument_names.json
+index 4cdf481..30d0668 100644
+--- a/tests/fixtures/boot_argument_names.json
++++ b/tests/fixtures/boot_argument_names.json
+@@ -177,6 +177,7 @@
+   "-wex-tgl-perctx-preempt": [],
+   "-wex-tgl-no-posh-cg": [],
+   "-wex-skip-gputicks": [],
++  "-wex-skip-pavp": [],
+   "-wex-read-gputicks": [],
+   "-wex-trace-accel-mmio": [],
+   "-wexhwgvaid": [],
+diff --git a/tests/tgl_pavp.cpp b/tests/tgl_pavp.cpp
+new file mode 100644
+index 0000000..1aea2c3
+--- /dev/null
++++ b/tests/tgl_pavp.cpp
+@@ -0,0 +1,31 @@
++#include "kern_tgl_pavp.hpp"
++#include <assert.h>
++#include <stdio.h>
++int main() {
++	using namespace TGLPAVP;
++	// AppleIntelTGLGraphics 16.0.32 PAVPCommandCallback+0x170 (file 0x29dc0):
++	// mov rax, [r15+0x1278]; mov rax, [rax+0xb8]
++	const uint8_t fault[] {0x49,0x8B,0x87,0x78,0x12,0x00,0x00,0x48,0x8B,0x80,0xB8,0x00,0x00,0x00};
++	assert(sessionOffset(fault, sizeof(fault)) == 0x1278);
++	uint8_t padded[Scan] {};
++	for (unsigned i = 0; i < sizeof(fault); ++i) padded[0x40 + i] = fault[i];
++	assert(sessionOffset(padded, sizeof(padded)) == 0x1278);
++	assert(sessionOffset(fault, 13) == 0);
++	assert(sessionOffset(nullptr, sizeof(fault)) == 0);
++	// The earlier MMIO load (this+0x1240) must not qualify: its next instruction
++	// is not the NULL+0xb8 dereference.
++	const uint8_t mmio[] {0x49,0x8B,0x87,0x40,0x12,0x00,0x00,0x8B,0x80,0xC0,0x82,0x10,0x00,0xB9};
++	assert(sessionOffset(mmio, sizeof(mmio)) == 0);
++	uint8_t unaligned[14];
++	for (unsigned i = 0; i < 14; ++i) unaligned[i] = fault[i];
++	unaligned[3] = 0x79; // 0x1279
++	assert(sessionOffset(unaligned, sizeof(unaligned)) == 0);
++	uint8_t twice[28];
++	for (unsigned i = 0; i < 14; ++i) { twice[i] = fault[i]; twice[14 + i] = fault[i]; }
++	assert(sessionOffset(twice, sizeof(twice)) == 0); // ambiguous donor
++	int live = 1;
++	assert(missing(nullptr));
++	assert(!missing(&live));
++	assert(NoDevice == 0xe00002c0);
++	puts("tgl_pavp: PASS");
++}
+diff --git a/tests/tgl_pavp.py b/tests/tgl_pavp.py
+new file mode 100644
+index 0000000..dd42ef1
+--- /dev/null
++++ b/tests/tgl_pavp.py
+@@ -0,0 +1,41 @@
++#!/usr/bin/env python3
++"""Source contract for the #15 PAVPCommandCallback NULL+0xb8 guard.
++
++The donor sequence is recognized only by kern_tgl_pavp.hpp. The route is
++installed only when that sequence is unique, and the wrapper returns
++kIOReturnNoDevice before the original whenever the session pointer is NULL.
++A present session still calls the original. The route is installed only
++with -wex-skip-pavp.
++"""
++from pathlib import Path
++
++root = Path(__file__).resolve().parents[1]
++xe = (root / 'WhateverXe/kern_xe.cpp').read_text()
++hpp = (root / 'WhateverXe/kern_xe.hpp').read_text()
++header = (root / 'WhateverXe/kern_tgl_pavp.hpp').read_text()
++
++assert '#include "kern_tgl_pavp.hpp"' in xe
++assert 'uint32_t tglPavpSessionOffset {};' in hpp
++assert 'orgTGLPAVPCommand' in hpp
++assert 'wrapTGLPAVPCommand' in hpp
++assert 'constexpr uint32_t NoDevice = 0xe00002c0;' in header
++assert 'return hits == 1 ? found : 0;' in header
++
++symbol = '"__ZN16IntelAccelerator19PAVPCommandCallbackE22PAVPSessionCommandID_tjPjb"'
++install = xe.index(symbol)
++window = xe[install:install + 1200]
++assert 'TGLPAVP::sessionOffset' in window
++assert 'checkKernelArgument("-wex-skip-pavp")' in window
++assert 'TGLPAVPSessionGuard' in window
++assert 'TGLPAVPSessionRouted' in window
++assert window.index('TGLPAVP::sessionOffset') < window.index('wrapTGLPAVPCommand')
++
++wrap = xe.index('uint32_t XE::wrapTGLPAVPCommand(')
++body = xe[wrap:xe.index('\nbool XE::wrapTGLAcceleratorEngine(', wrap)]
++assert 'TGLPAVP::NoDevice' in body
++assert 'TGLPAVPSessionMissing' in body
++assert body.index('TGLPAVP::NoDevice') < body.index('orgTGLPAVPCommand'), \
++    'null session must return before the donor callback'
++assert 'tglPavpSessionOffset' in body
++
++print('tgl_pavp: PASS')
+diff --git a/tools/build.py b/tools/build.py
+index 360ed1e..640790a 100644
+--- a/tools/build.py
++++ b/tools/build.py
+@@ -14,7 +14,7 @@ def compile_targets(sdk, lilu, out, release):
+  # Keep build-machine paths out of distributed binaries and debug symbols.
+  base+=['-fdebug-compilation-dir=.', '-ffile-prefix-map='+str(ROOT)+'=/XePlus',
+         '-ffile-prefix-map='+str(sdk)+'=/MacKernelSDK', '-ffile-prefix-map='+str(lilu)+'=/Lilu']
+- for name,version,sources in [('XePlus','0.0.6',sorted((ROOT/'WhateverXe').glob('*.cpp'))+[lilu/'Library/plugin_start.cpp']),('AppleIntelTGLCompat','0.8.1',[ROOT/'AppleIntelTGLCompat/AppleIntelTGLCompat.cpp'])]:
++ for name,version,sources in [('XePlus','0.0.7',sorted((ROOT/'WhateverXe').glob('*.cpp'))+[lilu/'Library/plugin_start.cpp']),('AppleIntelTGLCompat','0.8.1',[ROOT/'AppleIntelTGLCompat/AppleIntelTGLCompat.cpp'])]:
+   commands=[]
+   for source in sources:
+    obj=out/name/(source.stem+'.o');cmd=base+['-DPRODUCT_NAME='+name,'-DMODULE_VERSION='+version]
+diff --git a/tools/test.py b/tools/test.py
+index bc8d8cb..0c49708 100644
+--- a/tools/test.py
++++ b/tools/test.py
+@@ -39,7 +39,7 @@ display13_boot_handoff display13_clock_runtime display13_training_frontend frame
+ dsi_restart dsi_panel dsi_command_adapter dsi_irq_live dsi_surface_adapter dsi_aperture_adapter
+ display13_shutdown display13_wake_notifications released_physical_admission released_topology
+ accelerator_resources display13_power_dispatch tgl_recovery test_runner_contract tgl_l3cc_restore
+-kext_full_static_tables tgl_timeout_watch tgl_power_sample tgl_gputicks_skip fairplay_gva
++kext_full_static_tables tgl_timeout_watch tgl_power_sample tgl_gputicks_skip tgl_pavp fairplay_gva
+ """.split()
+ FAMILIES = {'BigSur':'bigsur', 'Monterey':'monterey', 'Ventura':'ventura',
+             'Sonoma':'sonoma', 'Sequoia':'sequoia', 'Tahoe':'tahoe'}
