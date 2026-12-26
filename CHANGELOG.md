@@ -1,8 +1,24 @@
 # Changelog
 
-## 0.0.6
+## 0.0.7
 
-Update XePlus to 0.0.6 (based on WhateverXe 0.9.0). Pair with XePlus-Graphics 0.0.6 (0.0.2+ compatible).
+Update XePlus to 0.0.7 (based on WhateverXe 0.9.0). Pair with XePlus-Graphics 0.0.6 (0.0.2+ compatible).
+
+> **Hardware test warning:** This release has only been tested on an **HP 240 G8** with an **Intel Core i3-1115G4** and **Intel UHD Graphics G4 (`8086:9A78`)**. The Tiger Lake-H GT1 change below is from the Big Sur `16.0.32` donor and the `#15` log after `-wex-skip-pavp`; it has not been confirmed to reach the desktop.
+
+### Fixed
+
+- `#15` follow-up on Tiger Lake-H GT1 (`9A68`, MSI GF63 11UC, Big Sur 11.7.11). `-wex-skip-pavp` in 0.0.7 returns `kIOReturnNoDevice` for the empty PAVP session, and `startGraphicsEngine` continues. The next photographed lines are `TGL accel stage=3 done=0 result=1` (`encodeFailureStack` reason 1) and a write to the PCODE mailbox data register `0x138128`. `done=1` is never logged: the panel is already off and the machine stops answering (Caps Lock dead). That is not the `CR2=0xb8` page fault. With the same boot-arg, a non-zero `encodeFailureStack` after that empty session is not entered. Reason 0, which runs earlier in `IntelAccelerator::start`, still is. Receipt: `TGLFailureStackSkipped` (the reason). The null-session path also logs accelerator `+0x1258`, `+0x1268`, and `+0x1300` once when the object is large enough.
+- Same boot-arg, still opt-in: if `startGraphicsEngine+0xC12..+0xC90` contains exactly one `mov rdi, [r13|r15+0x1258]` that falls straight into a direct `call` whose target still begins `push rbp; mov rbp, rsp`, that callee returns 0 when `rdi` is NULL and is unchanged otherwise. A unique `mov rdi, [r13|r15+0x1258]; mov rax, [rdi]; call [rax+disp]` (`disp` 8-aligned and below `0x800`) is patched at the site, because the fault is the vtable load, before the call. Any other encoding, a second copy, or a callee whose prologue does not match is left alone. A live pointer is passed through. The bytes in that window are not in this tree, so a donor that uses a different register or instruction leaves `TGLEngineGuard=0` and only the failure-stack skip runs. Receipts: `TGLEngineGuard` (offset from `startGraphicsEngine`, or 0), `TGLEngineRouted`, `TGLEngineMissing` if the gate fires. The 9A78 path is not patched unless `-wex-skip-pavp` is set. Leave it off unless the `CR2=0xb8` panic is the one you hit.
+
+### Known issues
+
+- Reaching a working desktop on the reported `9A68` machine is still unconfirmed. Skipping the failure stack avoids the mailbox write that froze the photographed boot; `startGraphicsEngine` may still return failure afterwards. If the screen goes black again, photograph the lines after `TGLFailureStackSkipped`, the `+0x1258` qword from the PAVP log, and `TGLEngineGuard`. `0x44128` (the MMIO read printed just before the PAVP guard) is not a mailbox register in this tree.
+- Two shutdown stalls were logged on the test machine on 2026-12-23. The cause is unknown.
+
+## 0.0.7
+
+Update XePlus to 0.0.7 (based on WhateverXe 0.9.0). Pair with XePlus-Graphics 0.0.6 (0.0.2+ compatible).
 
 > **Hardware test warning:** This release has only been tested on an **HP 240 G8** with an **Intel Core i3-1115G4** and **Intel UHD Graphics G4 (`8086:9A78`)**. The Tiger Lake-H GT1 change below is from the Big Sur `16.0.32` donor and the #15 panic; it has not been confirmed to reach the desktop.
 

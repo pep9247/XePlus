@@ -114,6 +114,7 @@ void endTGLBootMode(void *path) {
 #include "kern_tgl_timeout_fallback.hpp"
 #include "kern_tgl_mmio_trace.hpp"
 #include "kern_tgl_pavp.hpp"
+#include "kern_tgl_engine.hpp"
 #include "kern_tgl_rpcs.hpp"
 #include "kern_tgl_vm.hpp"
 #include "kern_tgl_ppgtt.hpp"
@@ -652,6 +653,12 @@ __attribute__((naked,used)) void tglResetPollBridge() {
 extern "C" {
 	uintptr_t tglCCSPSResume;
 	void tglCCSPSBridge();
+	uintptr_t tglEngine1258Org, tglEngine1258Resume;
+	uint32_t tglEngine1258Vt;
+	uint8_t tglEngine1258Base;
+	void tglEngine1258Gate();
+	void tglEngine1258Bridge();
+	void tglEngine1258Missing();
 	uintptr_t tglGuCDMAWriteResume;
 	uintptr_t tglHostLoadResume;
 	void tglHostLoadBridge();
@@ -4408,6 +4415,42 @@ extern "C" __attribute__((naked, used)) void tglCCSPSBridge() {
   "pushfq\n pushq %rax\n cmpl $0x82, %eax\n jne 1f\n orl $0x100, %eax\n"
   "1:\n movw %ax, 0xa0(%r15)\n popq %rax\n popfq\n"
   "movw $0x1f80, 0xa2(%r15)\n jmpq *_tglCCSPSResume(%rip)\n");
+}
+
+// #15. Direct call through accelerator+0x1258. routeFunction enters this by
+// jmp, with the original return address already on the stack (RSP ≡ 8).
+// A non-NULL rdi jumps to the trampoline so that return address stays put.
+// NULL returns 0. pushfq/push keep the logger's call 16-byte aligned.
+extern "C" __attribute__((naked, used)) void tglEngine1258Gate() {
+ asm volatile(
+  "pushfq\n testq %rdi, %rdi\n jz 1f\n popfq\n"
+  "jmpq *_tglEngine1258Org(%rip)\n"
+  "1:\n popfq\n pushq %rax\n callq _tglEngine1258Missing\n popq %rax\n"
+  "xorl %eax, %eax\n retq\n");
+}
+
+// The virtual form faults on `mov rax, [rdi]` before the call, so the site
+// itself is a jmp here. That site is a call, so RSP is 16-byte aligned and
+// the calls below need no extra push. r11 is caller-saved; rsi/rdx/rcx/r8/r9
+// are left for the original callee. NULL returns 0 and resumes after the site.
+extern "C" __attribute__((naked, used)) void tglEngine1258Bridge() {
+ asm volatile(
+  "cmpb $15, _tglEngine1258Base(%rip)\n je 2f\n"
+  "movq 0x1258(%r13), %rdi\n jmp 3f\n"
+  "2:\n movq 0x1258(%r15), %rdi\n"
+  "3:\n testq %rdi, %rdi\n jz 1f\n"
+  "movq (%rdi), %rax\n movl _tglEngine1258Vt(%rip), %r11d\n"
+  "callq *(%rax,%r11)\n jmpq *_tglEngine1258Resume(%rip)\n"
+  "1:\n callq _tglEngine1258Missing\n xorl %eax, %eax\n"
+  "jmpq *_tglEngine1258Resume(%rip)\n");
+}
+
+extern "C" __attribute__((noinline, used)) void tglEngine1258Missing() {
+	static bool noted;
+	if (noted) return;
+	noted = true;
+	SYSLOG("igfx", "TGL engine +0x1258 is null; returning 0 (#15)");
+	if (auto root = IORegistryEntry::getRegistryRoot()) root->setProperty("TGLEngineMissing", true);
 }
 
 // Donor 3AA02..3AA46. Keep the four native stores and their loop order.
@@ -13107,6 +13150,56 @@ void XE::prepareTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_add
     prepared.ffModeOK = ffModeOK;
 }
 
+// #15 follow-up. The bytes between the PAVP return (startGraphicsEngine+0xC12)
+// and the +0x150 context factory (+0xC8E) are not published. Arm only when
+// that window holds exactly one mov rdi,[r13|r15+0x1258] that falls straight
+// into a call. Anything else, including the HP 240 G8 path with this boot-arg
+// left off, is not patched. A live pointer is passed through.
+static __attribute__((noinline)) void tglInstallEngine1258(KernelPatcher &patcher, size_t index,
+	mach_vm_address_t address, size_t size) {
+	uint32_t guard = 0;
+	bool routed = false;
+	if (checkKernelArgument("-wex-skip-pavp")) {
+		const auto fn = patcher.solveSymbol<mach_vm_address_t>(index,
+			"__ZN16IntelAccelerator19startGraphicsEngineEv", address, size);
+		patcher.clearError();
+		const uint32_t begin = TGLEngine::Window, end = TGLEngine::WindowEnd;
+		if (fn && fn >= address && size > (fn - address) + end) {
+			const auto call = TGLEngine::find(reinterpret_cast<const uint8_t *>(fn + begin), end - begin);
+			if (call.kind == TGLEngine::Kind::Direct) {
+				const auto callAt = fn + begin + call.callAt;
+				const auto target = static_cast<mach_vm_address_t>(static_cast<int64_t>(callAt + 5) + call.rel);
+				static const uint8_t prologue[] {0x55,0x48,0x89,0xE5};
+				if (target >= address && target - address + sizeof(prologue) <= size &&
+					!memcmp(reinterpret_cast<const void *>(target), prologue, sizeof(prologue))) {
+					const auto org = patcher.routeFunction(target,
+						reinterpret_cast<mach_vm_address_t>(tglEngine1258Gate), true);
+					routed = org && patcher.getError() == KernelPatcher::Error::NoError;
+					patcher.clearError();
+					if (routed) tglEngine1258Org = org;
+				}
+			} else if (call.kind == TGLEngine::Kind::Virtual && call.length == 16 &&
+				call.at + call.length <= end - begin) {
+				auto site = reinterpret_cast<uint8_t *>(fn + begin + call.at);
+				tglEngine1258Resume = reinterpret_cast<uintptr_t>(site + call.length);
+				tglEngine1258Vt = call.vt;
+				tglEngine1258Base = call.base;
+				uint8_t jump[16] {0xFF,0x25,0,0,0,0};
+				const auto bridge = reinterpret_cast<uintptr_t>(tglEngine1258Bridge);
+				memcpy(jump + 6, &bridge, sizeof(bridge));
+				jump[14] = 0x90; jump[15] = 0x90;
+				patcher.clearError();
+				patcher.routeBlock(reinterpret_cast<mach_vm_address_t>(site), jump, sizeof(jump));
+				routed = patcher.getError() == KernelPatcher::Error::NoError && !memcmp(site, jump, sizeof(jump));
+				patcher.clearError();
+			}
+			if (call.kind != TGLEngine::Kind::None) guard = begin + call.at;
+		}
+	}
+	IORegistryEntry::getRegistryRoot()->setProperty("TGLEngineGuard", guard);
+	IORegistryEntry::getRegistryRoot()->setProperty("TGLEngineRouted", routed);
+}
+
 bool XE::finishTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size,
                               const TGLAcceleratorPreparation &prepared) {
     const bool surfaceABIReady = prepared.surfaceABIReady;
@@ -13254,6 +13347,7 @@ bool XE::finishTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_addr
 				IORegistryEntry::getRegistryRoot()->setProperty("TGLPAVPSessionGuard",tglPavpSessionOffset);
 				IORegistryEntry::getRegistryRoot()->setProperty("TGLPAVPSessionRouted",pavpRouted);
 			}
+			tglInstallEngine1258(patcher,index,address,size);
 			bool adlnObserved=true;
 			if (adlnDetected) {
 				const uint8_t callbackEntry[] {0x55,0x48,0x89,0xE5,0x48,0x8B,0xBF,0x48,0x12,0,0};
@@ -16853,8 +16947,24 @@ IOService *XE::wrapTGLAcceleratorProbe(IOService *that, IOService *provider, SIn
 	return result;
 }
 
+// Set only when the PAVP wrapper returns NoDevice. A later non-zero
+// encodeFailureStack is the photographed 9A68 freeze: it writes the PCODE
+// mailbox at 0x138128 and does not return (no stage=3 done=1, panel off).
+// Reason 0 runs earlier in IntelAccelerator::start and still reaches the donor.
+static bool tglPavpSessionWasMissing;
+
 void XE::wrapTGLAcceleratorFailure(IOService *that, uint32_t reason) {
 	tglObserveAccelerator(that, 3, false, reason, reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
+	if (reason && tglPavpSessionWasMissing) {
+		static bool noted;
+		if (!noted) {
+			noted = true;
+			SYSLOG("igfx", "TGL failure stack reason=%u skipped after empty PAVP (#15)", reason);
+			if (auto root = IORegistryEntry::getRegistryRoot()) root->setProperty("TGLFailureStackSkipped", reason);
+		}
+		tglObserveAccelerator(that, 3, true, reason, TGLEngine::Field);
+		return;
+	}
 	FunctionCast(wrapTGLAcceleratorFailure, callbackXE->orgTGLAcceleratorFailure)(that, reason);
 	tglObserveAccelerator(that, 3, true, reason, 0);
 }
@@ -16984,8 +17094,14 @@ uint32_t XE::wrapTGLPAVPCommand(IOService *that, uint32_t command, uint32_t arg,
 		if(!noted) {
 			noted=true;
 			SYSLOG("igfx","TGL PAVP session missing at +0x%x; returning NoDevice (#15)",off);
+			if(meta->getClassSize()>=0x1308)
+				SYSLOG("igfx","TGL engine qword +0x1258=%llx +0x1268=%llx +0x1300=%llx",
+					*reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(that)+0x1258),
+					*reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(that)+0x1268),
+					*reinterpret_cast<uint64_t *>(reinterpret_cast<uint8_t *>(that)+0x1300));
 			if(auto root=IORegistryEntry::getRegistryRoot()) root->setProperty("TGLPAVPSessionMissing",true);
 		}
+		tglPavpSessionWasMissing=true;
 		return TGLPAVP::NoDevice;
 	}
 	return FunctionCast(wrapTGLPAVPCommand,callbackXE->orgTGLPAVPCommand)(that,command,arg,data,flag);
