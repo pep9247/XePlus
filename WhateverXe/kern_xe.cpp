@@ -113,6 +113,7 @@ void endTGLBootMode(void *path) {
 #include "kern_tgl_timeout_watch.hpp"
 #include "kern_tgl_timeout_fallback.hpp"
 #include "kern_tgl_mmio_trace.hpp"
+#include "kern_tgl_pavp.hpp"
 #include "kern_tgl_rpcs.hpp"
 #include "kern_tgl_vm.hpp"
 #include "kern_tgl_ppgtt.hpp"
@@ -13233,6 +13234,26 @@ bool XE::finishTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_addr
 			const bool observed = patcher.solveSymbol<mach_vm_address_t>(index,"__ZN16IntelAccelerator4stopEP9IOService",address,size)==address+0x263C8 &&
 				patcher.routeMultiple(index, observations, arrsize(observations), address, size);
 			IORegistryEntry::getRegistryRoot()->setProperty("TGLWEGAcceleratorObservationsRouted", observed);
+			// #15: PAVPCommandCallback faults at NULL+0xb8 when startGraphicsEngine
+			// calls it without a session (TGL-H GT1, Big Sur 16.0.32). -wex-skip-pavp
+			// arms the guard only when the donor still has that exact load pair.
+			{
+				const char *pavpSymbol="__ZN16IntelAccelerator19PAVPCommandCallbackE22PAVPSessionCommandID_tjPjb";
+				const auto pavp=patcher.solveSymbol<mach_vm_address_t>(index,pavpSymbol,address,size);
+				patcher.clearError();
+				uint32_t session=0;
+				if(pavp && pavp>=address && size>pavp-address)
+					session=TGLPAVP::sessionOffset(reinterpret_cast<const uint8_t *>(pavp),size-(pavp-address));
+				bool pavpRouted=false;
+				if(session && checkKernelArgument("-wex-skip-pavp")) {
+					KernelPatcher::RouteRequest route(pavpSymbol,wrapTGLPAVPCommand,orgTGLPAVPCommand);
+					pavpRouted=patcher.routeMultiple(index,&route,1,address,size);
+					patcher.clearError();
+				}
+				tglPavpSessionOffset=pavpRouted ? session : 0;
+				IORegistryEntry::getRegistryRoot()->setProperty("TGLPAVPSessionGuard",tglPavpSessionOffset);
+				IORegistryEntry::getRegistryRoot()->setProperty("TGLPAVPSessionRouted",pavpRouted);
+			}
 			bool adlnObserved=true;
 			if (adlnDetected) {
 				const uint8_t callbackEntry[] {0x55,0x48,0x89,0xE5,0x48,0x8B,0xBF,0x48,0x12,0,0};
@@ -16952,6 +16973,22 @@ bool XE::wrapAlderLakeNNativeIRQ(IOService *that) {
 	const bool result=FunctionCast(wrapAlderLakeNNativeIRQ,callbackXE->orgAlderLakeNNativeIRQ)(that);
 	tglObserveAccelerator(that,9,true,result,*reinterpret_cast<uintptr_t *>(reinterpret_cast<uint8_t *>(that)+0x1248));
 	return result;
+}
+
+uint32_t XE::wrapTGLPAVPCommand(IOService *that, uint32_t command, uint32_t arg, void *data, bool flag) {
+	const uint32_t off=callbackXE->tglPavpSessionOffset;
+	auto meta=that ? that->getMetaClass() : nullptr;
+	if(off && that && meta && meta->getClassSize()>=off+sizeof(void *) &&
+	   !*reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(that)+off)) {
+		static bool noted;
+		if(!noted) {
+			noted=true;
+			SYSLOG("igfx","TGL PAVP session missing at +0x%x; returning NoDevice (#15)",off);
+			if(auto root=IORegistryEntry::getRegistryRoot()) root->setProperty("TGLPAVPSessionMissing",true);
+		}
+		return TGLPAVP::NoDevice;
+	}
+	return FunctionCast(wrapTGLPAVPCommand,callbackXE->orgTGLPAVPCommand)(that,command,arg,data,flag);
 }
 
 bool XE::wrapTGLAcceleratorEngine(IOService *that) {

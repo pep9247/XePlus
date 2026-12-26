@@ -929,11 +929,14 @@ private:
 	bool tglTraceAccelMMIO {false}; // -wex-trace-accel-mmio: print each framebuffer register first touched during accelerator start.
 	mach_vm_address_t orgTGLAcceleratorProbe {}, orgTGLAcceleratorFailure {};
 	mach_vm_address_t orgTGLAcceleratorRegister {}, orgTGLAcceleratorStatusMemory {}, orgTGLAcceleratorEngine {};
+	mach_vm_address_t orgTGLPAVPCommand {};
+	uint32_t tglPavpSessionOffset {}; // 0 = donor PAVP sequence absent or not routed (#15).
 	static IOService *wrapTGLAcceleratorProbe(IOService *that, IOService *provider, SInt32 *score);
 	static void wrapTGLAcceleratorFailure(IOService *that, uint32_t reason);
 	static bool wrapTGLAcceleratorRegister(IOService *that);
 	static bool wrapTGLAcceleratorStatusMemory(IOService *that);
 	static bool wrapTGLAcceleratorEngine(IOService *that);
+	static uint32_t wrapTGLPAVPCommand(IOService *that, uint32_t command, uint32_t arg, void *data, bool flag);
 	mach_vm_address_t orgAlderLakeNNativeMemory {}, orgAlderLakeNNativeGPUInfo {}, orgAlderLakeNNativeIRQ {};
 	static bool wrapAlderLakeNNativeConfigure(IOService *that, IOPCIDevice *provider);
 	static bool wrapAlderLakeNNativeMemory(IOService *that);

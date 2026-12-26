@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.0.7
+
+Update XePlus to 0.0.7 (based on WhateverXe 0.9.0). Pair with XePlus-Graphics 0.0.6 (0.0.2+ compatible).
+
+> **Hardware test warning:** This release has only been tested on an **HP 240 G8** with an **Intel Core i3-1115G4** and **Intel UHD Graphics G4 (`8086:9A78`)**. The Tiger Lake-H GT1 change below is from the Big Sur `16.0.32` donor and the #15 panic; it has not been confirmed to reach the desktop.
+
+### Fixed
+
+- `#15` PAVP panic on Tiger Lake-H GT1 (`9A68`, MSI GF63 11UC, Big Sur 11.7.11). After framebuffer registration, `startGraphicsEngine` calls `IntelAccelerator::PAVPCommandCallback` while the PAVP session pointer is NULL. AppleIntelTGLGraphics 16.0.32 then reads `session+0xb8` (`CR2=0xb8`, `PAVPCommandCallback+0x177`) and panics. With `-wex-skip-pavp`, the route arms only when that exact `mov rax, [r15+disp]; mov rax, [rax+0xb8]` pair is still in the donor. A NULL session returns `kIOReturnNoDevice` (`0xe00002c0`), which is what the donor returns when PAVP is off and which `startGraphicsEngine` ignores. A real session is passed through unchanged, so the HP 240 G8 path is not affected. Receipts: `TGLPAVPSessionGuard` (byte offset, `0` if the donor sequence is absent or the boot-arg is off), `TGLPAVPSessionRouted`, and `TGLPAVPSessionMissing` once the guard fires.
+
+### Known issues
+
+- Reaching a working desktop on the reported `9A68` machine is still unconfirmed. The next thing after this guard is the `startGraphicsEngine` call that uses accelerator `+0x1258`.
+- Two shutdown stalls were logged on the test machine on 2026-12-23. The cause is unknown.
 
 ## 0.0.6
 
