@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.0.7
+## 0.0.6
 
-Update XePlus to 0.0.7 (based on WhateverXe 0.9.0). Pair with XePlus-Graphics 0.0.6 (0.0.2+ compatible).
+Update XePlus to 0.0.6 (based on WhateverXe 0.9.0). Pair with XePlus-Graphics 0.0.6 (0.0.2+ compatible).
 
 > **Hardware test warning:** This release has only been tested on an **HP 240 G8** with an **Intel Core i3-1115G4** and **Intel UHD Graphics G4 (`8086:9A78`)**. The Tiger Lake-H GT1 change below is from the Big Sur `16.0.32` donor and the #15 panic; it has not been confirmed to reach the desktop.
 
