@@ -5117,6 +5117,7 @@ void XE::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
             const bool readoutReady=(gt.status==AlderLakeN::GTStatus::Complete || gt.status==AlderLakeN::GTStatus::ProfileMismatch) &&
                 gt.requestedMask==3 && gt.releasedMask==3 && !gt.releaseFailedMask && edram==0;
             display12SmallGTReady=display12SmallGTDetected && readoutReady && XELP::decodeSmallGT(gt.fuses,display12SmallGT);
+            tglVCS2Only=display12SmallGTReady && XELP::hangsOnGPUTicks(xeProfile.identity) && ((~gt.fuses[4])&0xFF)==4;
             tglGT2Ready=tglGT2Detected && readoutReady && gt.status==AlderLakeN::GTStatus::Complete;
             if(tglGT2Detected) {
                 tglGT2Resources=tglGT2Ready ? gt.resources : XELP::GTResources {};
@@ -13200,6 +13201,49 @@ static __attribute__((noinline)) void tglInstallEngine1258(KernelPatcher &patche
 	IORegistryEntry::getRegistryRoot()->setProperty("TGLEngineRouted", routed);
 }
 
+
+// Victus fix (aurtxx vcs2-hp-pavp r7), opt-in via -wex-vcs2-irq after the
+// media table patch sticks. Replaces IGInterruptBridge::readAndClearVCSInterrupts
+// on VCS2-only parts. The donor selects VCS0 then VCS2 and polls the identity
+// 11 times; this selects only engines flagged in GT_INTR_DW1, waits up to
+// ~100us for the valid bit, and maps with the donor LUTs (VCS0 3/9/15, VCS2 4/10/16).
+// Offsets below are that function's, not new ones. A missing bridge, accelerator,
+// MMIO BAR, or bitset returns without touching the donor.
+static bool wexVCS2MediaAttempted=false;
+static bool wexVCS2MediaReady=false;
+static mach_vm_address_t wexOrgVCSIRQ;
+static uint64_t wexVCSDiag[40];
+static void wexDiagAdd(unsigned i) {__atomic_fetch_add(&wexVCSDiag[i],1ULL,__ATOMIC_RELAXED);}
+static void wexVCSIRQ(void *bridge,uint64_t *bits,uint32_t dw) {
+	wexDiagAdd(0);if(dw&1)wexDiagAdd(1);if(dw&4)wexDiagAdd(2);
+	auto accel=bridge ? *reinterpret_cast<uint8_t **>(static_cast<uint8_t *>(bridge)+0x10) : nullptr;
+	auto mmio=accel ? *reinterpret_cast<volatile uint8_t **>(accel+0x1240) : nullptr;
+	if(!mmio || !bits)return;
+	auto reg=[mmio](uint32_t offset)->volatile uint32_t & {return *reinterpret_cast<volatile uint32_t *>(mmio+offset);};
+	struct Engine {uint32_t select,user,context,other,valid,timeout,last;};
+	const Engine engines[] {{1,3,9,15,30,31,33},{4,4,10,16,28,29,32}};
+	for(const auto &e:engines) {
+		if(!(dw&e.select))continue;
+		reg(0x190074)=e.select;
+		uint32_t identity=0,polls=0;
+		for(;polls<100;++polls) {
+			identity=reg(0x190064);
+			if(identity&0x80000000U)break;
+			IODelay(1);
+		}
+		if(polls>__atomic_load_n(&wexVCSDiag[34],__ATOMIC_RELAXED))__atomic_store_n(&wexVCSDiag[34],uint64_t(polls),__ATOMIC_RELAXED);
+		if(!(identity&0x80000000U)) {wexDiagAdd(e.timeout);continue;}
+		wexDiagAdd(e.valid);__atomic_store_n(&wexVCSDiag[e.last],uint64_t(identity),__ATOMIC_RELAXED);
+		auto set=[bits](uint32_t bit) {bits[bit>>6]|=1ULL<<(bit&63);};
+		if(identity&0x1)set(e.user);
+		if(identity&0x10)set(e.other);
+		if(identity&0x100)set(e.context);
+		reg(0x190064)=identity;
+	}
+	const unsigned seen[] {3,4,9,10,15,16};
+	if(bits)for(unsigned i=0;i<arrsize(seen);++i)if((bits[0]>>seen[i])&1)wexDiagAdd(3+i);
+}
+
 bool XE::finishTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size,
                               const TGLAcceleratorPreparation &prepared) {
     const bool surfaceABIReady = prepared.surfaceABIReady;
@@ -13348,6 +13392,39 @@ bool XE::finishTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_addr
 				IORegistryEntry::getRegistryRoot()->setProperty("TGLPAVPSessionRouted",pavpRouted);
 			}
 			tglInstallEngine1258(patcher,index,address,size);
+			// Victus media table. -wex-vcs2-media and a TGL-H GT1 video mask of 4
+			// (decodeSmallGT) only. The 12 bytes must match exactly. The 0xBE8A0
+			// fallback is aurtxx's, and only if startGraphicsEngine is at +0x25100.
+			// Anything else is left unchanged. -wex-vcs2-irq is the optional
+			// readAndClearVCSInterrupts replacement, and only after the table sticks.
+			if (checkKernelArgument("-wex-vcs2-media") && tglVCS2Only) {
+				wexVCS2MediaAttempted=true;
+				const uint8_t find[] {3,0,8,0,1,0,0,0,0,0,0,0},replace[] {4,0,8,0,1,0,0,0,2,0,0,0};
+				constexpr size_t paramsOffset=0xBE8A0;
+				auto params=patcher.solveSymbol<mach_vm_address_t>(index,"__ZL34g_cInitGfxHwCtxParamsForVideoMedia",address,size);
+				patcher.clearError();
+				if (!params && patcher.solveSymbol<mach_vm_address_t>(index,"__ZN16IntelAccelerator19startGraphicsEngineEv",address,size)==address+0x25100)
+					params=address+paramsOffset;
+				patcher.clearError();
+				auto site=reinterpret_cast<uint8_t *>(params);
+				bool mediaOK=params>=address && params+sizeof(find)<=address+size && !memcmp(site,find,sizeof(find));
+				if (mediaOK) {
+					KernelPatcher::LookupPatch patch {currentGraphics,find,replace,sizeof(find),1};
+					patcher.applyLookupPatch(&patch,site,sizeof(find)+1);
+					mediaOK=patcher.getError()==KernelPatcher::Error::NoError && !memcmp(site,replace,sizeof(replace));
+					patcher.clearError();
+				}
+				wexVCS2MediaReady=mediaOK;
+				if (mediaOK && checkKernelArgument("-wex-vcs2-irq")) {
+					KernelPatcher::RouteRequest route("__ZN17IGInterruptBridge25readAndClearVCSInterruptsER8IGBitSetILm46EEj",wexVCSIRQ,wexOrgVCSIRQ);
+					const bool routed=patcher.routeMultiple(index,&route,1,address,size);
+					patcher.clearError();
+					IORegistryEntry::getRegistryRoot()->setProperty("WEXVCS2IRQ",routed);
+					SYSLOG("igfx","VCS2 interrupt bridge routed=%u",routed);
+				}
+				IORegistryEntry::getRegistryRoot()->setProperty("WEXVCS2Media",mediaOK);
+				SYSLOG("igfx","VCS2 media params patched=%u",mediaOK);
+			}
 			bool adlnObserved=true;
 			if (adlnDetected) {
 				const uint8_t callbackEntry[] {0x55,0x48,0x89,0xE5,0x48,0x8B,0xBF,0x48,0x12,0,0};
@@ -16506,10 +16583,19 @@ bool XE::wrapTGLAcceleratorStart(IOService *that, IOService *provider) {
 		OSSafeReleaseNULL(num);OSSafeReleaseNULL(copy);
 		IORegistryEntry::getRegistryRoot()->setProperty("G15Sched4",state);
 	}
-	// The current kernel personality uses 0x1080040, rejected by AppleGVA before
-	// AVD_CreateAVDAccelerator. The paired TGL VA donor returns 0x1080080.
-	// Align this registry identity only; keep the real PCI ID and TGL bundle.
-	if (auto renderer = OSDynamicCast(OSNumber, that->getProperty("IOVARendererID"))) {
+	// Victus videoOff: VCS2-only and -wex-vcs2-media, but the media table did
+	// not match. Drop the codec keys and keep the original renderer id so
+	// AppleGVA rejects hardware video. The PAVP guard is unchanged.
+	const bool videoOff=wexVCS2MediaAttempted && callbackXE->tglVCS2Only && !wexVCS2MediaReady;
+	if (wexVCS2MediaAttempted)
+		that->setProperty("WEXHardwareVideoDisabled",videoOff);
+	if (videoOff) {
+		const char *keys[] {"IOGVACodec","IOGVAHEVCDecode","IOGVAHEVCDecodeCapabilities","IOGVAHEVCEncodeCapabilities","IOGVABGRAEnc","IOGVAScaler"};
+		for (auto key:keys) that->removeProperty(key);
+	} else if (auto renderer = OSDynamicCast(OSNumber, that->getProperty("IOVARendererID"))) {
+		// The current kernel personality uses 0x1080040, rejected by AppleGVA before
+		// AVD_CreateAVDAccelerator. The paired TGL VA donor returns 0x1080080.
+		// Align this registry identity only; keep the real PCI ID and TGL bundle.
 		if (renderer->unsigned32BitValue() == 0x1080040)
 			that->setProperty("IOVARendererID", 0x1080080, 32);
 	}
@@ -16518,10 +16604,11 @@ bool XE::wrapTGLAcceleratorStart(IOService *that, IOService *provider) {
 	// to the per-profile capability dictionary. The TGL personality has the
 	// dictionary but omits the key; use the paired ICL host's registration value.
 	// This exposes decode only and does not invent additional profile support.
-	if (!that->getProperty("IOGVAHEVCDecode") &&
+	if (!videoOff && !that->getProperty("IOGVAHEVCDecode") &&
 	    OSDynamicCast(OSDictionary, that->getProperty("IOGVAHEVCDecodeCapabilities")))
 		that->setProperty("IOGVAHEVCDecode", "2");
 
+	if (!videoOff) {
 	// Opt-in HEVC VDEnc+HCP hardware encode admission for paired userland encoders.
 	const bool hevcEncRequested = checkKernelArgument("-wex-hevc-enc");
 	IORegistryEntry::getRegistryRoot()->setProperty("WEXHEVCEncRequested", hevcEncRequested);
@@ -16577,6 +16664,7 @@ bool XE::wrapTGLAcceleratorStart(IOService *that, IOService *provider) {
 			OSSafeReleaseNULL(detail2);OSSafeReleaseNULL(detail0);OSSafeReleaseNULL(level);
 			if(capsOk)SYSLOG("igfx","TGL VP9 decode capabilities published (profiles 0,2)");
 		}
+	}
 	}
 
 	if (!tglBlitScratchSize || (*tglBlitScratchSize!=0xD240 && *tglBlitScratchSize!=0xE000)) {

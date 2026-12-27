@@ -131,6 +131,8 @@ private:
     bool tglG4RPCapsReady {};
     XELP::RPCaps tglG4RPCaps {};
     bool mobilePrimaryVCS2 {};
+    // TGL-H GT1 whose decodeSmallGT video mask is 4 (VCS2 present, VCS0 fused off).
+    bool tglVCS2Only {};
     bool adlsDisplaySelected {},adlsDisplayHooksReady {};
     bool adlsPortInitReady {},tglHPDHookReady {};
     bool adlsPLLTableReady {},adlsClockReady {},adlsPowerReady {},adlsPanelPWMReady {};

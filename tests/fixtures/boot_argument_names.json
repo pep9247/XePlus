@@ -178,6 +178,8 @@
   "-wex-tgl-no-posh-cg": [],
   "-wex-skip-gputicks": [],
   "-wex-skip-pavp": [],
+  "-wex-vcs2-media": [],
+  "-wex-vcs2-irq": [],
   "-wex-read-gputicks": [],
   "-wex-trace-accel-mmio": [],
   "-wexhwgvaid": [],
